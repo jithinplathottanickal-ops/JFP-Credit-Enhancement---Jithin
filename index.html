@@ -95,7 +95,7 @@ input.auto{background:#f4faf6}
 <body>
 <header>
   <div class="mark">J</div>
-  <div><h1>Credit Limit Enhancement Builder</h1><p>Jaleel Fresh Produce · Bulk, Store &amp; Supply divisions</p></div>
+  <div><h1>Credit Limit Enhancement Builder</h1><p>Jaleel Fresh Produce · Bulk, Store &amp; Supply divisions · <span style="opacity:.7">v14-Dec-2026b</span></p></div>
   <div class="sp"></div>
   <button class="btn" id="resetBtn" type="button">New customer</button>
   <button class="btn primary" id="dlBtn" type="button" disabled>Download PDF</button>
@@ -370,8 +370,7 @@ function updateChecks(){
   ALL_REQ.forEach(id=>$(id).classList.remove("missing"));
   if(flag) items.forEach(([,ok,ids])=>{ if(!ok) ids.forEach(id=>$(id).classList.add("missing")); });
   $("checks").innerHTML=items.map(([t,ok])=>`<li class="${ok?"ok":(flag?"miss":"")}"><span class="dot">${ok?"✓":""}</span>${t}</li>`).join("");
-  $("dlBtn").disabled=$("dlBtn2").disabled=(dlState==="none");
-  if(dlState==="none") setMsg("Downloads aren't available in this view. Open the page from its claude.ai link to download.","err");
+  $("dlBtn").disabled=$("dlBtn2").disabled=false;
   return items;
 }
 
@@ -409,7 +408,7 @@ async function doDownload(){
   try{
     const {bytes,name}=await buildPdf();
     if(dlState==="local"){ localSave(bytes,name); setMsg("Saved: "+name,"good"); return; }
-    if(!downloads){ setMsg("Downloads aren't available in this view.","err"); return; }
+    if(!downloads){ localSave(bytes,name); setMsg("Saved: "+name,"good"); return; }
     await downloads.save({filename:name,data:new Blob([bytes],{type:"application/pdf"})});
     setMsg("Saved: "+name,"good");
   }catch(e){
@@ -480,7 +479,7 @@ async function autoRead(){
   $("readBtn").disabled=!slots.sap.blob&&!slots.dash.blob;
   if(!slots.sap.blob && !slots.dash.blob) return;
   if(STANDALONE) return ocrRead();
-  if(!sampler){ status(sampleState==="pending"?"Getting ready to read the snips…":"Automatic reading isn't available in this view. Please type the details below.", sampleState==="none"?"err":""); if(sampleState==="pending") pendingRead=true; return; }
+  if(!sampler){ if(sampleState==="pending"){ status("Getting ready to read the snips…"); pendingRead=true; return; } return ocrRead(); }
   readCtl?.abort(); readCtl=new AbortController(); const my=++readSeq;
   const imgs=[]; const which=[]; if(slots.sap.blob){imgs.push(slots.sap.blob);which.push("SAP");} if(state.useDash && slots.dash.blob){imgs.push(slots.dash.blob);which.push("DASHBOARD");}
   status("Reading "+which.join(" + ")+" snip… (allow Claude the first time)");
@@ -501,6 +500,7 @@ async function autoRead(){
   }catch(e){
     if(e&&e.code==="cancelled") return;
     const c=e&&e.code;
+    if(c==="not_granted"||c==="sampling_disabled"||c==="capability_disabled"||c==="images_unavailable"||c==="not_declared"){ sampler=null; sampleState="none"; return ocrRead(); }
     status(c==="not_granted"?"Reading was not allowed, so please type the details below.":c==="rate_limited"?"Too many reads just now. Wait a moment, then click Read again.":c==="invalid_json"?"Couldn't read the snip clearly. Try a sharper screenshot or click Read again.":c==="image_rejected"?"That image couldn't be used. Try a PNG or JPG screenshot.":"Couldn't read the snips ("+(c||"error")+(e&&e.message?": "+e.message:"")+"). Click Read again, or type the details.","err");
   }
 }
@@ -581,7 +581,7 @@ async function ocrRead(){
 $("readBtn").onclick=()=>{ touched.clear(); autoRead(); };
 let sampleState="pending", pendingRead=false;
 if(!(window.claude&&window.claude.use)){ document.addEventListener("DOMContentLoaded",()=>{}); setTimeout(()=>{ const r=$("readStatus"); if(r) r.textContent="Click a box and press Ctrl+V. SAP snip first, then the dashboard. Details are read on this computer."; },0); }
-(async()=>{ try{ sampler = window.claude && window.claude.use ? await window.claude.use("sample") : null; }catch(e){ sampler=null; } sampleState = sampler?"ok":"none"; if(pendingRead){ pendingRead=false; autoRead(); } })();
+(async()=>{ try{ sampler = window.claude && window.claude.use ? await Promise.race([window.claude.use("sample"), new Promise(r=>setTimeout(()=>r(null),4000))]) : null; }catch(e){ sampler=null; } sampleState = sampler?"ok":"none"; if(pendingRead){ pendingRead=false; autoRead(); } })();
 
 // ---- additional documents → PDF ----
 const addDocs=[]; let docSeq=0;
@@ -817,7 +817,7 @@ $("resetBtn").onclick=()=>{
 $("dlBtn").onclick=doDownload; $("dlBtn2").onclick=doDownload;
 
 setDiv("store"); render();
-if(!STANDALONE) (async()=>{ try{ downloads = await window.claude.use("downloads"); }catch(e){ downloads=null; } dlState = downloads ? "ok" : "none"; updateChecks(); })();
+if(!STANDALONE) (async()=>{ try{ downloads = await Promise.race([window.claude.use("downloads"), new Promise(r=>setTimeout(()=>r(null),4000))]); }catch(e){ downloads=null; } dlState = downloads ? "ok" : "none"; updateChecks(); })();
 setTimeout(()=>{ if(dlState==="pending"){ dlState="none"; updateChecks(); } },12000);
 </script>
 </body>
