@@ -479,6 +479,7 @@ function fillField(id,val){ if(val===null||val===undefined||String(val).trim()==
 async function autoRead(){
   $("readBtn").disabled=!slots.sap.blob&&!slots.dash.blob;
   if(!slots.sap.blob && !slots.dash.blob) return;
+  if(STANDALONE) return ocrRead();
   if(!sampler){ status(sampleState==="pending"?"Getting ready to read the snips…":"Automatic reading isn't available in this view. Please type the details below.", sampleState==="none"?"err":""); if(sampleState==="pending") pendingRead=true; return; }
   readCtl?.abort(); readCtl=new AbortController(); const my=++readSeq;
   const imgs=[]; const which=[]; if(slots.sap.blob){imgs.push(slots.sap.blob);which.push("SAP");} if(state.useDash && slots.dash.blob){imgs.push(slots.dash.blob);which.push("DASHBOARD");}
@@ -524,9 +525,62 @@ async function correctReason(){
 }
 $("reason").addEventListener("change",correctReason);
 $("reason").addEventListener("input",()=>{ if($("reasonNote").textContent) note(""); });
+// ---- website version: read snips with OCR in the browser ----
+let tessWorker=null, tessLoading=null;
+function loadScript(src){ return new Promise((res,rej)=>{ const sc=document.createElement("script"); sc.src=src; sc.onload=res; sc.onerror=()=>rej(new Error("load")); document.head.appendChild(sc); }); }
+async function getTess(){
+  if(tessWorker) return tessWorker;
+  if(!tessLoading) tessLoading=(async()=>{ if(typeof Tesseract==="undefined") await loadScript("https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js");
+    const w=await Tesseract.createWorker("eng"); await w.setParameters({tessedit_pageseg_mode:"6",preserve_interword_spaces:"1"}); tessWorker=w; return w; })();
+  return tessLoading;
+}
+function prepForOcr(blob){ return new Promise((res,rej)=>{ const u=URL.createObjectURL(blob); const im=new Image(); im.onload=()=>{ const k=im.naturalWidth<1600?2:1; const c=document.createElement("canvas"); c.width=im.naturalWidth*k; c.height=im.naturalHeight*k; const x=c.getContext("2d"); x.imageSmoothingQuality="high"; x.fillStyle="#fff"; x.fillRect(0,0,c.width,c.height); x.drawImage(im,0,0,c.width,c.height);
+  const d=x.getImageData(0,0,c.width,c.height), a=d.data; for(let i=0;i<a.length;i+=4){ const g=0.299*a[i]+0.587*a[i+1]+0.114*a[i+2]; a[i]=a[i+1]=a[i+2]=g; } x.putImageData(d,0,0); URL.revokeObjectURL(u); res(c); }; im.onerror=()=>{URL.revokeObjectURL(u);rej(new Error("img"))}; im.src=u; }); }
+const cleanAmt=t=>{ if(!t) return null; let neg=/-$/.test(t)||/^-/.test(t); const n=t.replace(/[^\d.]/g,""); return n?(neg?"-":"")+n:null; };
+const cleanName=t=>t.replace(/^[^A-Za-z0-9]+/,"").replace(/\s{2,}/g," ").replace(/[|_]+/g,"").trim();
+function parseSap(text){
+  const out={};
+  for(const raw of text.split(/\n/)){ const ln=raw.replace(/[|¦]/g," ");
+    const m=/(\d{6,10})\D{0,4}?\s+(.+?)\s+(\d{4})\s+([A-Z]{3})\s+(-?[\d,]+\.\d{1,2}-?)\s+(-?[\d,]+\.\d{1,2}-?)/.exec(ln);
+    if(m){ out.customerCode=String(+m[1]); out.customerName=cleanName(m[2]); out.companyCode=m[3]; out.creditExposure=cleanAmt(m[5]); out.creditLimit=cleanAmt(m[6]); break; } }
+  return out;
+}
+function parseDash(text){
+  const out={}; const lines=text.split(/\n/);
+  for(const ln of lines){ const m=/0*(\d{6,10})\s*-\s*([A-Za-z0-9][^|]*?)(?=\s+(?:[Vv]{1,2}|All|Al|\||[A-Z][a-z]+\s+Al)\b|\s{2,}|$)/.exec(ln); if(m && !out.customerCode){ out.customerCode=String(+m[1]); out.customerName=cleanName(m[2].replace(/\s+(V|v)$/,"")); } }
+  for(let i=0;i<lines.length;i++){ if(/credit\s*peri/i.test(lines[i])){ const prev=(lines[i-1]||"")+" "+lines[i]; const m=/(\d+(?:\.\d+)?)\s*([KkMm])\s+(\d{1,3})\b/.exec(prev); if(m){ out.creditPeriodDays=m[3]; out.limitTile=m[1]+m[2].toUpperCase(); } break; } }
+  if(!out.creditPeriodDays){ const m=/(\d+(?:\.\d+)?)\s*([KkMm])\s+(\d{1,3})\s*$/m.exec(text); if(m) out.creditPeriodDays=m[3]; }
+  const cc=/Co\s*Code[\s\S]{0,80}?\b(25\d\d)\b/.exec(text); if(cc) out.companyCode=cc[1];
+  return out;
+}
+async function ocrRead(){
+  readCtl?.abort(); readCtl=new AbortController(); const my=++readSeq;
+  status("Reading the snips on this computer… (the first time takes about 10–20 seconds)");
+  try{
+    const w=await getTess(); if(my!==readSeq) return;
+    let sap={}, dash={};
+    if(slots.sap.blob){ const {data}=await w.recognize(await prepForOcr(slots.sap.blob)); sap=parseSap(data.text); window.__ocrSap=data.text; }
+    if(my!==readSeq) return;
+    if(state.useDash && slots.dash.blob){ const {data}=await w.recognize(await prepForOcr(slots.dash.blob)); dash=parseDash(data.text); window.__ocrDash=data.text; }
+    if(my!==readSeq) return;
+    const j={customerCode:sap.customerCode||dash.customerCode, customerName:sap.customerName||dash.customerName, companyCode:sap.companyCode||dash.companyCode, creditLimit:sap.creditLimit, creditExposure:sap.creditExposure, creditPeriodDays:dash.creditPeriodDays};
+    const filled=[];
+    if(fillField("custCode",j.customerCode)) filled.push("code");
+    if(fillField("custName",j.customerName)) filled.push("name");
+    if(j.companyCode && fillField("coCode",j.companyCode)) filled.push("company code");
+    if(fillField("curLimit",j.creditLimit)) filled.push("credit limit");
+    if(fillField("exposure",j.creditExposure)) filled.push("exposure");
+    if(fillField("curPeriod",j.creditPeriodDays)) filled.push("credit period");
+    render();
+    const left=[]; if(!state.etype) left.push("Temporary/Permanent"); if(!v("propLimit")) left.push("proposed limit"); left.push("overdue"); if(state.chq===null) left.push("security cheque"); if(state.div==="supply"&&state.ins===null) left.push("insurance"); if(state.div!=="supply"&&!v("salesHead")) left.push("Sales Head"); if(state.div==="supply"&&!v("hodSupply")) left.push("HOD");
+    if(!filled.length && !(v("custCode")&&v("custName"))) status("Couldn't read the details from this snip. Try a sharper, larger snip of just the SAP line, or type them below.","err");
+    else status((filled.length?"Filled: "+filled.join(", ")+". ":"Nothing new to fill. ")+"Please check the green fields (OCR can misread), then answer: "+left.join(", ")+".","good");
+  }catch(e){ status("Couldn't load the snip reader (it needs internet access to cdn.jsdelivr.net the first time). Please type the details below.","err"); tessLoading=null; }
+}
+
 $("readBtn").onclick=()=>{ touched.clear(); autoRead(); };
 let sampleState="pending", pendingRead=false;
-if(!(window.claude&&window.claude.use)){ document.addEventListener("DOMContentLoaded",()=>{}); setTimeout(()=>{ const r=$("readStatus"); if(r) r.textContent="On this website the snips are attached but not read automatically. Please type the customer details below."; },0); }
+if(!(window.claude&&window.claude.use)){ document.addEventListener("DOMContentLoaded",()=>{}); setTimeout(()=>{ const r=$("readStatus"); if(r) r.textContent="Click a box and press Ctrl+V. SAP snip first, then the dashboard. Details are read on this computer."; },0); }
 (async()=>{ try{ sampler = window.claude && window.claude.use ? await window.claude.use("sample") : null; }catch(e){ sampler=null; } sampleState = sampler?"ok":"none"; if(pendingRead){ pendingRead=false; autoRead(); } })();
 
 // ---- additional documents → PDF ----
